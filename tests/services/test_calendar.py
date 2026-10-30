@@ -498,3 +498,66 @@ END:VEVENT""",
     assert events[0].start_time.day == 10
     assert cancellations[0].start_time.day == 11
     assert cancellations[0].name == "Workshop"
+
+
+def _fetch_across_dst(ics: str) -> tuple[list, list]:
+    return asyncio.run(
+        CalendarFetcher(session=DummySession(ics)).fetch_events(
+            ["dummy://dst"],
+            sync_horizon_days=7,
+            timezone_name="America/Los_Angeles",
+            window_start=pendulum.datetime(2026, 10, 31, tz="UTC"),
+        )
+    )
+
+
+def test_fetch_events_keeps_utc_recurrence_instants_across_dst():
+    ics = dedent(
+        """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        BEGIN:VEVENT
+        UID:test-dst-utc
+        DTSTART:20261031T230000Z
+        DTEND:20261101T000000Z
+        SUMMARY:UTC Daily
+        RRULE:FREQ=DAILY;COUNT=3
+        EXDATE:20261101T230000Z
+        END:VEVENT
+        END:VCALENDAR
+        """
+    )
+
+    events, cancellations = _fetch_across_dst(ics)
+
+    assert [event.start_time for event in events] == [
+        pendulum.datetime(2026, 10, 31, 23, tz="UTC"),
+        pendulum.datetime(2026, 11, 2, 23, tz="UTC"),
+    ]
+    assert [c.start_time for c in cancellations] == [pendulum.datetime(2026, 11, 1, 23, tz="UTC")]
+
+
+def test_fetch_events_keeps_local_recurrence_wall_clock_across_dst():
+    ics = dedent(
+        """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        BEGIN:VEVENT
+        UID:test-dst-local
+        DTSTART;TZID=America/Los_Angeles:20261031T160000
+        DTEND;TZID=America/Los_Angeles:20261031T170000
+        SUMMARY:Local Daily
+        RRULE:FREQ=DAILY;COUNT=3
+        EXDATE;TZID=America/Los_Angeles:20261101T160000
+        END:VEVENT
+        END:VCALENDAR
+        """
+    )
+
+    events, cancellations = _fetch_across_dst(ics)
+
+    assert [event.start_time for event in events] == [
+        pendulum.datetime(2026, 10, 31, 23, tz="UTC"),
+        pendulum.datetime(2026, 11, 3, 0, tz="UTC"),
+    ]
+    assert [c.start_time for c in cancellations] == [pendulum.datetime(2026, 11, 2, 0, tz="UTC")]

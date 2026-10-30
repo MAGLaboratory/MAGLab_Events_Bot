@@ -129,7 +129,9 @@ class CalendarFetcher:
             weekly_pattern = False
             starts = {start}
             if rrule_field:
-                rule_text = self._adjust_rrule_for_utc(rrule_field.to_ical().decode(), start)
+                # Expand in DTSTART's own zone so UTC-anchored rules keep fixed instants across DST.
+                anchor = self._recurrence_anchor(component, start)
+                rule_text = self._adjust_rrule_for_utc(rrule_field.to_ical().decode(), anchor)
                 parts = dict(part.split("=", 1) for part in rule_text.upper().split(";"))
                 if int(parts.get("INTERVAL", "1")) < 1:
                     raise ValueError("Recurrence interval must be positive")
@@ -140,12 +142,12 @@ class CalendarFetcher:
                     and "UNTIL" not in parts
                 )
                 # Include occurrences that began before the window but still overlap it.
-                rule = rrulestr(rule_text, dtstart=start)
+                rule = rrulestr(rule_text, dtstart=anchor)
                 starts = {
                     pendulum.instance(value).in_timezone(tz)
                     for value in rule.between(
-                        window_start.in_timezone(tz) - duration,
-                        window_end.in_timezone(tz),
+                        window_start.in_timezone(anchor.timezone) - duration,
+                        window_end.in_timezone(anchor.timezone),
                         inc=True,
                     )
                 }
@@ -211,6 +213,13 @@ class CalendarFetcher:
         if not isinstance(fields, list):
             fields = [fields]
         return [value.dt for field in fields for value in getattr(field, "dts", [])]
+
+    @staticmethod
+    def _recurrence_anchor(component, start: pendulum.DateTime) -> pendulum.DateTime:
+        value = component.get("dtstart").dt
+        if getattr(value, "tzinfo", None) is None:
+            return start
+        return start.in_timezone(pendulum.instance(value).timezone)
 
     @staticmethod
     def _event_text(component, override, key: str, default: str, cancelled: bool) -> str:
