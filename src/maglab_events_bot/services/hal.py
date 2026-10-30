@@ -79,7 +79,11 @@ def _resolve_lab_status(soup: BeautifulSoup) -> str:
     if "we are closed" in page_text_lower or "the space is closed" in page_text_lower:
         return "We are CLOSED"
 
-    return "We are OPEN" if ("open" in page_text_lower and "closed" not in page_text_lower) else "We are CLOSED"
+    return (
+        "We are OPEN"
+        if ("open" in page_text_lower and "closed" not in page_text_lower)
+        else "We are CLOSED"
+    )
 
 
 def _parse_last_update(timestamp_str: str, tz: pendulum.tz.timezone.Timezone) -> str:

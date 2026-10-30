@@ -40,11 +40,24 @@ def test_weekly_weekday_sets_regular_hours_and_one_off_extends_only_its_date():
     )
 
     assert result.regular_periods == [
-        {"openDay": "MONDAY", "openTime": {"hours": 10, "minutes": 0}, "closeDay": "MONDAY", "closeTime": {"hours": 12, "minutes": 0}}
+        {
+            "openDay": "MONDAY",
+            "openTime": {"hours": 10, "minutes": 0},
+            "closeDay": "MONDAY",
+            "closeTime": {"hours": 12, "minutes": 0},
+        }
     ]
     assert result.special_periods == [
-        {"startDate": {"year": 2026, "month": 9, "day": 21}, "openTime": {"hours": 10, "minutes": 0}, "closeTime": {"hours": 12, "minutes": 0}},
-        {"startDate": {"year": 2026, "month": 9, "day": 21}, "openTime": {"hours": 13, "minutes": 0}, "closeTime": {"hours": 15, "minutes": 0}},
+        {
+            "startDate": {"year": 2026, "month": 9, "day": 21},
+            "openTime": {"hours": 10, "minutes": 0},
+            "closeTime": {"hours": 12, "minutes": 0},
+        },
+        {
+            "startDate": {"year": 2026, "month": 9, "day": 21},
+            "openTime": {"hours": 13, "minutes": 0},
+            "closeTime": {"hours": 15, "minutes": 0},
+        },
     ]
 
 
@@ -55,7 +68,12 @@ def test_recurring_weekend_sets_regular_hours():
     )
 
     assert result.regular_periods == [
-        {"openDay": "SATURDAY", "openTime": {"hours": 10, "minutes": 0}, "closeDay": "SATURDAY", "closeTime": {"hours": 13, "minutes": 0}}
+        {
+            "openDay": "SATURDAY",
+            "openTime": {"hours": 10, "minutes": 0},
+            "closeDay": "SATURDAY",
+            "closeTime": {"hours": 13, "minutes": 0},
+        }
     ]
     assert result.special_periods == []
 
@@ -65,7 +83,11 @@ def test_one_off_weekend_remains_date_specific():
 
     assert result.regular_periods == []
     assert result.special_periods == [
-        {"startDate": {"year": 2026, "month": 9, "day": 26}, "openTime": {"hours": 10, "minutes": 0}, "closeTime": {"hours": 13, "minutes": 0}}
+        {
+            "startDate": {"year": 2026, "month": 9, "day": 26},
+            "openTime": {"hours": 10, "minutes": 0},
+            "closeTime": {"hours": 13, "minutes": 0},
+        }
     ]
 
 
@@ -93,5 +115,9 @@ def test_overlapping_events_merge_into_one_special_period():
     result = plan(event("One-off", 26, 10, 13), event("Another", 26, 12, 15))
 
     assert result.special_periods == [
-        {"startDate": {"year": 2026, "month": 9, "day": 26}, "openTime": {"hours": 10, "minutes": 0}, "closeTime": {"hours": 15, "minutes": 0}}
+        {
+            "startDate": {"year": 2026, "month": 9, "day": 26},
+            "openTime": {"hours": 10, "minutes": 0},
+            "closeTime": {"hours": 15, "minutes": 0},
+        }
     ]

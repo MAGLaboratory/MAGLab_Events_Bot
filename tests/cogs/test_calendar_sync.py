@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import discord
 import pendulum
 import pytest
+import requests
 
 from maglab_events_bot.cogs import calendar_sync as calendar_sync_module
 from maglab_events_bot.cogs.calendar_sync import CalendarSyncCog
@@ -190,3 +191,77 @@ def test_business_profile_failure_is_contained(monkeypatch, caplog):
     asyncio.run(cog._sync_business_profile_hours([event], now_local=now))
 
     assert "business_hours.sync_failed" in caplog.text
+
+
+@pytest.mark.parametrize("existing_count", [0, 1])
+def test_sync_creates_distinct_occurrences_and_is_idempotent(existing_count):
+    start = pendulum.now("UTC").add(days=1).start_of("hour")
+    occurrences = [
+        CalendarEvent(
+            "series",
+            "Workshop",
+            "",
+            start.add(days=i),
+            start.add(days=i, hours=1),
+            "MAG Laboratory",
+            recurring=True,
+        )
+        for i in range(3)
+    ]
+
+    class MutableEvent(StubEvent):
+        def __init__(self, event, event_id):
+            super().__init__(event)
+            self.id = event_id
+
+        async def edit(self, **kwargs):
+            self.edits.append(kwargs)
+            for key, value in kwargs.items():
+                setattr(self, key, value)
+            return self
+
+    class CreatingGuild:
+        async def create_scheduled_event(self, **kwargs):
+            event = CalendarEvent(
+                "series",
+                kwargs["name"],
+                "",
+                kwargs["start_time"],
+                kwargs["end_time"],
+                kwargs["location"],
+                recurring=True,
+            )
+            return MutableEvent(event, event.start_time.int_timestamp)
+
+    cog = CalendarSyncCog.__new__(CalendarSyncCog)
+    cog.timezone = pendulum.timezone("UTC")
+    existing = [MutableEvent(occurrences[0], 1)] if existing_count else []
+    synced = asyncio.run(cog._process_events(CreatingGuild(), existing, occurrences))
+    assert [event.start_time for event in synced] == [event.start_time for event in occurrences]
+    synced_again = asyncio.run(cog._process_events(CreatingGuild(), synced, occurrences))
+    assert synced_again == synced
+    assert all(event.edits == [] for event in synced_again)
+
+
+def test_default_calendar_sync_aborts_before_discord_on_feed_failure():
+    class FailedFetcher:
+        async def fetch_events(self, _urls, *, strict, **kwargs):
+            assert strict is True
+            raise requests.ConnectionError("feed unavailable")
+
+    cog = CalendarSyncCog.__new__(CalendarSyncCog)
+    cog.settings = SimpleNamespace(
+        sync_days=7,
+        business_hours_sync_enabled=False,
+        timezone="UTC",
+        get_ics_urls=lambda: ["https://example.com/feed"],
+    )
+    cog.timezone = pendulum.timezone("UTC")
+    cog.fetcher = FailedFetcher()
+
+    async def forbidden_guild_lookup():
+        raise AssertionError("Discord must not be reconciled from a partial snapshot")
+
+    cog._get_guild = forbidden_guild_lookup
+    with pytest.raises(requests.ConnectionError):
+        asyncio.run(cog._sync_calendar_events_once())

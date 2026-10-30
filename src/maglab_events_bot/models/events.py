@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import List, Optional
 
 import pendulum
@@ -42,10 +41,12 @@ class CalendarEvent:
     end_time: pendulum.DateTime
     location: str
     weekly_pattern: bool = False
+    recurring: bool = False
+    recurrence_start: Optional[pendulum.DateTime] = None
 
     @property
     def instance_uid(self) -> str:
-        return _format_instance_uid(self.uid, self.start_time)
+        return _format_instance_uid(self.uid, self.recurrence_start or self.start_time)
 
 
 @dataclass(slots=True)
@@ -56,13 +57,8 @@ class CancelledCalendarEvent:
     end_time: pendulum.DateTime
     location: str
     description: Optional[str] = None
+    recurrence_start: Optional[pendulum.DateTime] = None
 
     @property
     def instance_uid(self) -> str:
-        return _format_instance_uid(self.uid, self.start_time)
-
-
-@dataclass(slots=True)
-class SynopticImage:
-    path: str
-    generated_at: datetime
+        return _format_instance_uid(self.uid, self.recurrence_start or self.start_time)

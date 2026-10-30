@@ -21,13 +21,14 @@ from typing import (
 
 import discord
 import pendulum
+from discord.ext import commands
 
 from maglab_events_bot.models.events import CalendarEvent, CancelledCalendarEvent
 from maglab_events_bot.services.event_rules import is_public_in_person_event
 
 logger = logging.getLogger(__name__)
 
-UID_MARKER_PREFIX = "\n\n[maglab_uid:"
+UID_MARKER_PREFIX = "[maglab_uid:"
 UID_MARKER_SUFFIX = "]"
 UID_MARKER_MAX_LENGTH = 1000
 
@@ -57,6 +58,19 @@ def _filter_active(
     active.sort(key=lambda e: _to_utc_datetime(e.end_time) or now)
     upcoming.sort(key=lambda e: _to_utc_datetime(e.start_time) or now)
     return active, upcoming
+
+
+async def get_bot_guild(bot: commands.Bot, guild_id: int) -> Optional[discord.Guild]:
+    guild = bot.get_guild(guild_id)
+    if guild is not None:
+        return guild
+    try:
+        return await bot.fetch_guild(guild_id)
+    except discord.NotFound:
+        logger.error("Guild with id %s not found", guild_id)
+    except Exception:
+        logger.exception("Failed to fetch guild %s", guild_id)
+    return None
 
 
 async def fetch_relevant_events(guild: discord.Guild) -> List[discord.ScheduledEvent]:
@@ -91,32 +105,14 @@ def _strip_uid_marker(description: Optional[str]) -> str:
     index = description.rfind(UID_MARKER_PREFIX)
     if index == -1:
         return description
-    return description[:index]
+    return description[:index].rstrip()
 
 
 def _ensure_uid_marker(description: Optional[str], uid: str) -> str:
-    base = _strip_uid_marker(description).rstrip()
     marker = f"{UID_MARKER_PREFIX}{uid}{UID_MARKER_SUFFIX}"
-
-    if not base:
-        trimmed_marker = marker.lstrip("\n")
-        if len(trimmed_marker) > UID_MARKER_MAX_LENGTH:
-            return trimmed_marker[:UID_MARKER_MAX_LENGTH]
-        return trimmed_marker
-
-    available = UID_MARKER_MAX_LENGTH - len(marker)
-    if available <= 0:
-        trimmed_marker = marker.lstrip("\n")
-        return trimmed_marker[:UID_MARKER_MAX_LENGTH]
-
-    base_trimmed = base[:available].rstrip()
-    if base_trimmed:
-        return base_trimmed + marker
-
-    trimmed_marker = marker.lstrip("\n")
-    if len(trimmed_marker) > UID_MARKER_MAX_LENGTH:
-        return trimmed_marker[:UID_MARKER_MAX_LENGTH]
-    return trimmed_marker
+    available = max(0, UID_MARKER_MAX_LENGTH - len(marker) - 2)
+    base = _strip_uid_marker(description).rstrip()[:available].rstrip()
+    return base + "\n\n" + marker if base else marker[:UID_MARKER_MAX_LENGTH]
 
 
 def _extract_uid_marker(description: Optional[str]) -> Optional[str]:
@@ -273,6 +269,8 @@ async def has_active_non_fragment_event(
 def find_matching_discord_event(
     discord_events: Sequence[discord.ScheduledEvent],
     calendar_event: CalendarEvent | CancelledCalendarEvent,
+    *,
+    allow_reschedule: bool = True,
 ) -> Optional[discord.ScheduledEvent]:
     base_uid_counts: Counter[str] = Counter()
     for existing in discord_events:
@@ -300,7 +298,10 @@ def find_matching_discord_event(
             if event_uid == calendar_event.uid and start_time == cal_start:
                 return event
             if (
-                "::" in event_uid
+                allow_reschedule
+                and not getattr(calendar_event, "recurring", False)
+                and calendar_event.recurrence_start is None
+                and "::" in event_uid
                 and event_uid_base == calendar_event.uid
                 and base_uid_counts.get(calendar_event.uid, 0) == 1
             ):
@@ -398,6 +399,7 @@ async def prune_orphaned_events(
     calendar_keys: Iterable[Tuple[str, pendulum.DateTime, str]],
     *,
     timezone_name: str,
+    window_end: pendulum.DateTime,
     allowed_uids: Optional[Iterable[str]] = None,
     allow_fragments: Optional[Iterable[str]] = None,
     events: Optional[Sequence[discord.ScheduledEvent]] = None,
@@ -415,7 +417,7 @@ async def prune_orphaned_events(
         if start is None or end is None:
             remaining_events.append(event)
             continue
-        if start <= now <= end:
+        if start <= now or start > window_end:
             remaining_events.append(event)
             continue
         name = event.name or ""
@@ -423,7 +425,7 @@ async def prune_orphaned_events(
             remaining_events.append(event)
             continue
         event_uid = _extract_uid_marker(event.description)
-        if event_uid and event_uid in uid_allowlist:
+        if event_uid is None or event_uid in uid_allowlist:
             remaining_events.append(event)
             continue
         location = (event.location or "MAG Laboratory").strip()

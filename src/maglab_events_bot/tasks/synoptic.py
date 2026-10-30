@@ -71,14 +71,10 @@ async def get_synoptic_image_bytes_async(
 ) -> Optional[bytes]:
     """Render synoptic bytes without blocking the event loop."""
 
-    settings = get_settings()
-    target = output_path or settings.synoptic_output_path
-    if samples is None:
-        return await asyncio.to_thread(get_synoptic_image_bytes, None, target)
     return await asyncio.to_thread(
-        _render_synoptic_image_bytes,
+        get_synoptic_image_bytes,
         samples,
-        target,
-        space_is_open_override,
-        serve_cached_on_failure,
+        output_path,
+        space_is_open_override=space_is_open_override,
+        serve_cached_on_failure=serve_cached_on_failure,
     )

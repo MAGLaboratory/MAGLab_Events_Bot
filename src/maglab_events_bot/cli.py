@@ -84,15 +84,9 @@ async def _run_health_check() -> int:
             )
 
         grafana_status = await fetch_grafana_open_status(
-            base_url=str(settings.grafana_base_url),
-            datasource_id=settings.grafana_datasource_id,
-            database=settings.grafana_database,
-            measurement=settings.grafana_measurement,
+            **settings.grafana_request_options(),
             field=settings.grafana_open_switch_field,
             max_age_minutes=settings.grafana_max_sample_age_minutes,
-            username=settings.grafana_username,
-            password=settings.grafana_password,
-            verify_tls=settings.grafana_verify_ssl,
             session=session,
         )
         if grafana_status is None:
@@ -124,14 +118,8 @@ async def _run_generate_synoptic(output_path: Path) -> int:
     session = await build_aiohttp_client(verify_ssl=settings.grafana_verify_ssl)
     try:
         samples = await fetch_grafana_sensor_samples(
-            base_url=str(settings.grafana_base_url),
-            datasource_id=settings.grafana_datasource_id,
-            database=settings.grafana_database,
-            measurement=settings.grafana_measurement,
+            **settings.grafana_request_options(),
             fields=SYNOPTIC_FIELDS,
-            username=settings.grafana_username,
-            password=settings.grafana_password,
-            verify_tls=settings.grafana_verify_ssl,
             session=session,
         )
     finally:

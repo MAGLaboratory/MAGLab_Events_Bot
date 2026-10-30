@@ -334,3 +334,167 @@ def test_fetch_events_includes_events_overlap_window():
     event = events[0]
     assert event.start_time == start
     assert event.end_time == long_end
+
+
+def _fetch_ics_at(components, window_start, *, days=7):
+    ics = "BEGIN:VCALENDAR\nVERSION:2.0\n" + components + "\nEND:VCALENDAR\n"
+    return asyncio.run(
+        CalendarFetcher(DummySession(ics)).fetch_events(
+            ["dummy://calendar"],
+            sync_horizon_days=days,
+            timezone_name="America/Los_Angeles",
+            window_start=window_start,
+            strict=True,
+        )
+    )
+
+
+def test_recurring_event_overlapping_window_and_boundary_is_included():
+    window = pendulum.datetime(2026, 10, 10, 12, tz="UTC")
+    events, _ = _fetch_ics_at(
+        """BEGIN:VEVENT
+UID:overlap
+DTSTART:20261010T110000Z
+DTEND:20261010T130000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Workshop
+END:VEVENT""",
+        window,
+        days=1,
+    )
+    assert [event.start_time.hour for event in events] == [11, 11]
+    assert events[0].end_time > window
+    events_at_start, _ = _fetch_ics_at(
+        """BEGIN:VEVENT
+UID:boundary
+DTSTART:20261010T120000Z
+DTEND:20261010T130000Z
+RRULE:FREQ=DAILY;COUNT=2
+END:VEVENT""",
+        window,
+        days=1,
+    )
+    assert len(events_at_start) == 2
+
+
+def test_rdates_share_cancellation_and_exception_handling_without_duplicates():
+    window = pendulum.datetime(2026, 10, 10, tz="UTC")
+    events, cancellations = _fetch_ics_at(
+        """BEGIN:VEVENT
+UID:rdates
+DTSTART:20261010T110000Z
+DTEND:20261010T130000Z
+SUMMARY:Workshop
+RRULE:FREQ=DAILY;COUNT=2
+RDATE:20261011T110000Z,20261012T110000Z,20261013T110000Z
+EXDATE:20261012T110000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:rdates
+RECURRENCE-ID:20261013T110000Z
+DTSTART:20261013T140000Z
+DTEND:20261013T160000Z
+SUMMARY:Moved Workshop
+END:VEVENT""",
+        window,
+    )
+    assert len(events) == 3
+    assert len(cancellations) == 1
+    assert cancellations[0].start_time.day == 12
+    moved = next(event for event in events if event.name == "Moved Workshop")
+    assert moved.start_time.hour == 14
+    assert moved.instance_uid.endswith("2026-10-13T11:00:00Z")
+
+
+def test_moved_occurrence_from_outside_window_is_included():
+    events, _ = _fetch_ics_at(
+        """BEGIN:VEVENT
+UID:moved
+DTSTART:20261001T110000Z
+DTEND:20261001T130000Z
+RRULE:FREQ=WEEKLY
+SUMMARY:Workshop
+END:VEVENT
+BEGIN:VEVENT
+UID:moved
+RECURRENCE-ID:20261008T110000Z
+DTSTART:20261010T110000Z
+DTEND:20261010T130000Z
+END:VEVENT""",
+        pendulum.datetime(2026, 10, 10, tz="UTC"),
+        days=1,
+    )
+    assert len(events) == 1
+    assert events[0].start_time.day == 10
+    assert events[0].recurrence_start.day == 8
+
+
+def test_floating_datetime_keeps_local_hour():
+    events, _ = _fetch_ics_at(
+        """BEGIN:VEVENT
+UID:floating
+DTSTART:20261010T110000
+DTEND:20261010T130000
+SUMMARY:Workshop
+END:VEVENT""",
+        pendulum.datetime(2026, 10, 10, tz="America/Los_Angeles"),
+    )
+    assert events[0].start_time.in_timezone("America/Los_Angeles").hour == 11
+
+
+def test_strict_fetch_rejects_partial_snapshot_and_empty_feed_list():
+    import pytest
+    import requests
+
+    class PartlyFailedSession:
+        def get(self, url):
+            if url == "failed":
+                raise requests.ConnectionError("feed unavailable")
+            return DummyResponse("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR")
+
+    fetcher = CalendarFetcher(PartlyFailedSession())
+    with pytest.raises(requests.ConnectionError):
+        asyncio.run(
+            fetcher.fetch_events(
+                ["ok", "failed"], sync_horizon_days=7, timezone_name="UTC", strict=True
+            )
+        )
+    with pytest.raises(ValueError, match="At least one"):
+        asyncio.run(fetcher.fetch_events([], sync_horizon_days=7, timezone_name="UTC", strict=True))
+
+
+def test_strict_fetch_does_not_silently_drop_invalid_recurrence():
+    import pytest
+
+    with pytest.raises(ValueError):
+        _fetch_ics_at(
+            """BEGIN:VEVENT
+UID:invalid
+DTSTART:20261010T110000Z
+DTEND:20261010T130000Z
+RRULE:FREQ=INVALID
+END:VEVENT""",
+            pendulum.datetime(2026, 10, 10, tz="UTC"),
+        )
+
+
+def test_rdate_only_event_and_explicit_rdate_cancellation():
+    events, cancellations = _fetch_ics_at(
+        """BEGIN:VEVENT
+UID:rdate-only
+DTSTART:20261010T110000Z
+DTEND:20261010T130000Z
+SUMMARY:Workshop
+RDATE:20261011T110000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:rdate-only
+RECURRENCE-ID:20261011T110000Z
+STATUS:CANCELLED
+END:VEVENT""",
+        pendulum.datetime(2026, 10, 10, tz="UTC"),
+    )
+    assert len(events) == len(cancellations) == 1
+    assert events[0].start_time.day == 10
+    assert cancellations[0].start_time.day == 11
+    assert cancellations[0].name == "Workshop"

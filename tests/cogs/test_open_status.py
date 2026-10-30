@@ -32,6 +32,8 @@ def _ensure_discord_token(monkeypatch):
 
 class DummyBot:
     def __init__(self) -> None:
+        self.settings = get_settings()
+        self.reconciliation_lock = asyncio.Lock()
         self.synoptic_cache = SynopticImageCache()
 
 
@@ -240,3 +242,62 @@ def test_privacy_closes_open_event_and_suppresses_calendar_override(monkeypatch)
     asyncio.run(cog.poll_hal_status.coro(cog))
 
     assert deleted
+
+
+@pytest.mark.parametrize(
+    "switch,hal_mode,active",
+    [
+        (None, "missing", False),
+        (False, "missing", False),
+        (True, "missing", False),
+        (True, "empty", False),
+        (True, "sensors", True),
+        (True, "sensors", False),
+    ],
+)
+def test_poll_enforces_image_once_for_every_status_branch(monkeypatch, switch, hal_mode, active):
+    from types import SimpleNamespace
+
+    import pendulum
+
+    bot = PollingBot()
+    cog = OpenStatusCog(bot)
+    cog._http_client = DummySession()
+    updated_events = [object()]
+    enforced = []
+
+    async def fake_grafana(**kwargs):
+        return {}
+
+    async def fake_active(*args, **kwargs):
+        return active
+
+    async def fake_image(*args, **kwargs):
+        return b"image"
+
+    async def fake_hal(*args, **kwargs):
+        if hal_mode == "missing":
+            return None
+        return SimpleNamespace(
+            sensors=[] if hal_mode == "empty" else [object()], scraped_at=pendulum.now("UTC")
+        )
+
+    async def fake_update(*args, **kwargs):
+        return updated_events
+
+    async def fake_enforce(*args, **kwargs):
+        enforced.append(kwargs["events"])
+
+    monkeypatch.setattr(open_status_module, "fetch_grafana_sensor_samples", fake_grafana)
+    monkeypatch.setattr(open_status_module, "get_grafana_open_status", lambda *args: switch)
+    monkeypatch.setattr(open_status_module, "has_active_non_fragment_event", fake_active)
+    monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
+    monkeypatch.setattr(open_status_module, "fetch_hal_status", fake_hal)
+    monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_update)
+    monkeypatch.setattr(open_status_module, "ensure_open_status_event", fake_update)
+    monkeypatch.setattr(open_status_module, "format_hal_sensor_table", lambda *args: "description")
+    monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
+    asyncio.run(cog._poll_hal_status_once())
+    assert enforced == [
+        updated_events if switch is False or (switch is True and hal_mode == "sensors") else []
+    ]

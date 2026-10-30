@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from datetime import datetime
-from typing import Iterable, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Iterable, Optional, Sequence, cast
 
 import discord
 import pendulum
 from discord.ext import commands, tasks
 
-from maglab_events_bot.config import get_settings
 from maglab_events_bot.models.events import CalendarEvent, CancelledCalendarEvent
 from maglab_events_bot.services.business_hours import build_business_hours_plan
 from maglab_events_bot.services.business_profile import publish_business_hours
@@ -19,8 +19,12 @@ from maglab_events_bot.services.calendar import CalendarFetcher
 from maglab_events_bot.services.discord_api import (
     apply_uid_marker,
     find_matching_discord_event,
+    get_bot_guild,
     prune_orphaned_events,
 )
+
+if TYPE_CHECKING:
+    from maglab_events_bot.bot import MagLabBot
 
 logger = logging.getLogger(__name__)
 
@@ -28,16 +32,14 @@ logger = logging.getLogger(__name__)
 class CalendarSyncCog(commands.Cog):
     """Synchronizes Discord scheduled events with Google Calendar feeds."""
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: MagLabBot) -> None:
         self.bot = bot
-        self.settings = get_settings()
+        self.settings = bot.settings
         self.timezone = pendulum.timezone(self.settings.timezone)
         self.interval_hours = self.settings.calendar_sync_interval_hours
         self.allow_fragments = ("We are",)
         self.fetcher = CalendarFetcher()
-        if not hasattr(bot, "reconciliation_lock"):
-            bot.reconciliation_lock = asyncio.Lock()  # type: ignore[attr-defined]
-        self._reconciliation_lock = bot.reconciliation_lock  # type: ignore[attr-defined]
+        self._reconciliation_lock = bot.reconciliation_lock
 
     async def cog_load(self) -> None:
         if not self.sync_calendar_events.is_running():
@@ -51,16 +53,7 @@ class CalendarSyncCog(commands.Cog):
             logger.info("Calendar sync loop stopped")
 
     async def _get_guild(self) -> Optional[discord.Guild]:
-        guild = self.bot.get_guild(self.settings.guild_id)
-        if guild:
-            return guild
-        try:
-            return await self.bot.fetch_guild(self.settings.guild_id)
-        except discord.NotFound:
-            logger.error("Guild with id %s not found", self.settings.guild_id)
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.exception("Failed to fetch guild %s: %s", self.settings.guild_id, exc)
-        return None
+        return await get_bot_guild(self.bot, self.settings.guild_id)
 
     @tasks.loop(hours=1)
     async def sync_calendar_events(self) -> None:
@@ -92,7 +85,7 @@ class CalendarSyncCog(commands.Cog):
             sync_horizon_days=fetch_horizon_days,
             timezone_name=self.settings.timezone,
             window_start=now_local.start_of("day") if business_sync_enabled else None,
-            strict=business_sync_enabled,
+            strict=True,
         )
         if business_sync_enabled:
             await self._sync_business_profile_hours(all_events, now_local=now_local)
@@ -125,6 +118,7 @@ class CalendarSyncCog(commands.Cog):
             guild,
             calendar_keys,
             allowed_uids=allowed_uids,
+            window_end=discord_window_end,
             timezone_name=self.settings.timezone,
             allow_fragments=self.allow_fragments,
             events=existing_events,
@@ -201,11 +195,15 @@ class CalendarSyncCog(commands.Cog):
         calendar_events: Iterable[CalendarEvent],
     ) -> list[discord.ScheduledEvent]:
         current_events = list(discord_events)
+        calendar_events = list(calendar_events)
+        uid_counts = Counter(event.uid for event in calendar_events)
         for calendar_event in calendar_events:
             start_time_display = calendar_event.start_time.in_timezone(
                 self.timezone
             ).to_datetime_string()
-            match = find_matching_discord_event(current_events, calendar_event)
+            match = find_matching_discord_event(
+                current_events, calendar_event, allow_reschedule=uid_counts[calendar_event.uid] == 1
+            )
             desired_description = apply_uid_marker(
                 calendar_event.description, calendar_event.instance_uid
             )
@@ -263,7 +261,9 @@ class CalendarSyncCog(commands.Cog):
     ) -> list[discord.ScheduledEvent]:
         current_events = list(discord_events)
         for cancellation in cancellations:
-            match = find_matching_discord_event(current_events, cancellation)
+            match = find_matching_discord_event(
+                current_events, cancellation, allow_reschedule=False
+            )
             if not match:
                 continue
             start_time_display = cancellation.start_time.in_timezone(

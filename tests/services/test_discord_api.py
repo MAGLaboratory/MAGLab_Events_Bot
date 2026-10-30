@@ -72,9 +72,7 @@ def test_online_event_does_not_count_as_active_event(monkeypatch, title):
     monkeypatch.setattr(discord_api, "fetch_relevant_events", fake_fetch_relevant_events)
 
     assert (
-        asyncio.run(
-            discord_api.has_active_non_fragment_event(StubGuild(), fragment="We are")
-        )
+        asyncio.run(discord_api.has_active_non_fragment_event(StubGuild(), fragment="We are"))
         is False
     )
 
@@ -311,6 +309,8 @@ def test_prune_orphaned_events_removes_duplicate_keys(monkeypatch):
 
     keeper = StubEvent(1, "Curator Hours: Ben", start, end)
     duplicate = StubEvent(2, "Curator Hours: Ben", start, end)
+    keeper.description = discord_api.apply_uid_marker("", "managed")
+    duplicate.description = keeper.description
 
     async def fake_fetch_relevant_events(_guild):
         return [keeper, duplicate]
@@ -328,8 +328,62 @@ def test_prune_orphaned_events_removes_duplicate_keys(monkeypatch):
             StubGuild(),
             [calendar_key],
             timezone_name="UTC",
+            window_end=start.add(days=7),
         )
     )
 
     assert not keeper.deleted
     assert duplicate.deleted
+
+
+@pytest.mark.parametrize("description", ["", "   ", "Details"])
+def test_uid_marker_round_trip_and_replacement(description):
+    marked = discord_api.apply_uid_marker(description, "first")
+    assert discord_api._extract_uid_marker(marked) == "first"
+    replaced = discord_api.apply_uid_marker(marked, "second")
+    assert discord_api._extract_uid_marker(replaced) == "second"
+    assert replaced.count("[maglab_uid:") == 1
+    assert discord_api._strip_uid_marker(replaced) == description.strip()
+
+
+def test_recurring_occurrence_does_not_reschedule_another_occurrence():
+    start = pendulum.now("UTC").add(days=1).start_of("hour")
+    occurrence = CalendarEvent(
+        "series", "Workshop", "", start, start.add(hours=1), "MAG Laboratory", recurring=True
+    )
+    existing = StubEvent(
+        1,
+        occurrence.name,
+        start,
+        start.add(hours=1),
+        description=discord_api.apply_uid_marker("", occurrence.instance_uid),
+    )
+    next_occurrence = CalendarEvent(
+        "series",
+        "Workshop",
+        "",
+        start.add(days=1),
+        start.add(days=1, hours=1),
+        "MAG Laboratory",
+        recurring=True,
+    )
+    assert discord_api.find_matching_discord_event([existing], next_occurrence) is None
+
+
+def test_pruning_only_deletes_marked_future_events_within_window():
+    now = pendulum.now("UTC")
+    events = [
+        StubEvent(1, "Human event", now.add(days=1), now.add(days=1, hours=1)),
+        StubEvent(2, "Distant event", now.add(days=30), now.add(days=30, hours=1)),
+        StubEvent(3, "Expired event", now.subtract(days=1), now.subtract(hours=23)),
+        StubEvent(4, "Orphan", now.add(days=2), now.add(days=2, hours=1)),
+        StubEvent(5, "Active event", now.subtract(minutes=5), now.add(hours=1)),
+    ]
+    for event in events[1:]:
+        event.description = discord_api.apply_uid_marker("", f"managed-{event.id}")
+    asyncio.run(
+        discord_api.prune_orphaned_events(
+            StubGuild(), [], timezone_name="UTC", window_end=now.add(days=7), events=events
+        )
+    )
+    assert [event.id for event in events if event.deleted] == [4]

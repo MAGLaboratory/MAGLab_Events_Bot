@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Union
+from typing import Any, List, Union
 
 from pydantic import AnyHttpUrl, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -80,6 +80,18 @@ class Settings(BaseSettings):
         extra="ignore",
         populate_by_name=True,
     )
+
+    def grafana_request_options(self) -> dict[str, Any]:
+        """Connection options shared by all Grafana requests."""
+        return {
+            "base_url": str(self.grafana_base_url),
+            "datasource_id": self.grafana_datasource_id,
+            "database": self.grafana_database,
+            "measurement": self.grafana_measurement,
+            "username": self.grafana_username,
+            "password": self.grafana_password,
+            "verify_tls": self.grafana_verify_ssl,
+        }
 
     def get_ics_urls(self) -> List[str]:
         if isinstance(self.ics_urls, str):

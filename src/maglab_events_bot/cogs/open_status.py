@@ -2,22 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import aiohttp
 import discord
 import pendulum
 from discord.ext import commands, tasks
 
-from maglab_events_bot.config import get_settings
 from maglab_events_bot.services.discord_api import (
-    SynopticImageCache,
     delete_events_by_name_fragment,
     enforce_single_synoptic_image,
     ensure_open_status_event,
     fetch_relevant_events,
+    get_bot_guild,
     has_active_non_fragment_event,
 )
 from maglab_events_bot.services.grafana import (
@@ -36,25 +34,24 @@ from maglab_events_bot.tasks.synoptic import get_synoptic_image_bytes_async
 from maglab_events_bot.utils.formatting import format_hal_sensor_table
 from maglab_events_bot.utils.http import build_aiohttp_client
 
+if TYPE_CHECKING:
+    from maglab_events_bot.bot import MagLabBot
+
 logger = logging.getLogger(__name__)
 
 
 class OpenStatusCog(commands.Cog):
     """Keeps the "We are OPEN" event up-to-date from Grafana's live switch."""
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: MagLabBot) -> None:
         self.bot = bot
-        self.settings = get_settings()
+        self.settings = bot.settings
         self.timezone = pendulum.timezone(self.settings.timezone)
         self.interval_minutes = self.settings.open_status_interval_minutes
         self.we_are_fragment = "We are"
         self._http_client: Optional[aiohttp.ClientSession] = None
-        if not hasattr(bot, "synoptic_cache"):
-            bot.synoptic_cache = SynopticImageCache()  # type: ignore[attr-defined]
-        self._synoptic_cache = bot.synoptic_cache  # type: ignore[attr-defined]
-        if not hasattr(bot, "reconciliation_lock"):
-            bot.reconciliation_lock = asyncio.Lock()  # type: ignore[attr-defined]
-        self._reconciliation_lock = bot.reconciliation_lock  # type: ignore[attr-defined]
+        self._synoptic_cache = bot.synoptic_cache
+        self._reconciliation_lock = bot.reconciliation_lock
         self._status_channel = StatusChannelReconciler(
             bot,
             channel_id=self.settings.status_channel_id,
@@ -86,16 +83,7 @@ class OpenStatusCog(commands.Cog):
             self._status_channel.invalidate_message(payload.message_id)
 
     async def _get_guild(self) -> Optional[discord.Guild]:
-        guild = self.bot.get_guild(self.settings.guild_id)
-        if guild:
-            return guild
-        try:
-            return await self.bot.fetch_guild(self.settings.guild_id)
-        except discord.NotFound:
-            logger.error("Guild with id %s not found", self.settings.guild_id)
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.exception("Failed to fetch guild %s: %s", self.settings.guild_id, exc)
-        return None
+        return await get_bot_guild(self.bot, self.settings.guild_id)
 
     @tasks.loop(minutes=1)
     async def poll_hal_status(self) -> None:
@@ -126,14 +114,8 @@ class OpenStatusCog(commands.Cog):
             )
 
         grafana_samples = await fetch_grafana_sensor_samples(
-            base_url=str(self.settings.grafana_base_url),
-            datasource_id=self.settings.grafana_datasource_id,
-            database=self.settings.grafana_database,
-            measurement=self.settings.grafana_measurement,
+            **self.settings.grafana_request_options(),
             fields=SYNOPTIC_FIELDS,
-            username=self.settings.grafana_username,
-            password=self.settings.grafana_password,
-            verify_tls=self.settings.grafana_verify_ssl,
             session=self._http_client,
             last_active_fields=tuple(MOTION_SENSORS),
         )
@@ -168,20 +150,31 @@ class OpenStatusCog(commands.Cog):
             space_is_open_override=True if calendar_forces_space_open else None,
         )
 
+        discord_events = await self._reconcile_open_event(
+            guild, discord_events, grafana_is_open, calendar_forces_space_open
+        )
+        await enforce_single_synoptic_image(
+            guild,
+            image_bytes,
+            self.settings.timezone,
+            cache=self._synoptic_cache,
+            events=discord_events,
+            image_state_key=image_state_key,
+        )
+
+    async def _reconcile_open_event(
+        self,
+        guild: discord.Guild,
+        discord_events: list[discord.ScheduledEvent],
+        grafana_is_open: bool | None,
+        calendar_forces_space_open: bool,
+    ) -> list[discord.ScheduledEvent]:
         if grafana_is_open is None:
             logger.warning(
                 "grafana.open_switch_unavailable",
                 extra={"guild_id": self.settings.guild_id},
             )
-            await enforce_single_synoptic_image(
-                guild,
-                image_bytes,
-                self.settings.timezone,
-                cache=self._synoptic_cache,
-                events=discord_events,
-                image_state_key=image_state_key,
-            )
-            return
+            return discord_events
 
         if not grafana_is_open:
             discord_events = await delete_events_by_name_fragment(
@@ -189,19 +182,11 @@ class OpenStatusCog(commands.Cog):
                 self.we_are_fragment,
                 events=discord_events,
             )
-            await enforce_single_synoptic_image(
-                guild,
-                image_bytes,
-                self.settings.timezone,
-                cache=self._synoptic_cache,
-                events=discord_events,
-                image_state_key=image_state_key,
-            )
             logger.info(
                 "grafana.status_closed",
                 extra={"guild_id": self.settings.guild_id},
             )
-            return
+            return discord_events
 
         hal_status = await fetch_hal_status(
             str(self.settings.hal_url),
@@ -213,15 +198,7 @@ class OpenStatusCog(commands.Cog):
                 "hal.sensor_data_unavailable",
                 extra={"guild_id": self.settings.guild_id},
             )
-            await enforce_single_synoptic_image(
-                guild,
-                image_bytes,
-                self.settings.timezone,
-                cache=self._synoptic_cache,
-                events=discord_events,
-                image_state_key=image_state_key,
-            )
-            return
+            return discord_events
 
         hal_status.status_text = "We are OPEN"
 
@@ -230,39 +207,19 @@ class OpenStatusCog(commands.Cog):
                 "hal.sensor_data_missing",
                 extra={"guild_id": self.settings.guild_id},
             )
-            await enforce_single_synoptic_image(
-                guild,
-                image_bytes,
-                self.settings.timezone,
-                cache=self._synoptic_cache,
-                events=discord_events,
-                image_state_key=image_state_key,
-            )
-            return
+            return discord_events
 
-        if calendar_forces_space_open or await has_active_non_fragment_event(
-            guild,
-            fragment=self.we_are_fragment,
-            events=discord_events,
-        ):
+        if calendar_forces_space_open:
             discord_events = await delete_events_by_name_fragment(
                 guild,
                 self.we_are_fragment,
                 events=discord_events,
             )
-            await enforce_single_synoptic_image(
-                guild,
-                image_bytes,
-                self.settings.timezone,
-                cache=self._synoptic_cache,
-                events=discord_events,
-                image_state_key=image_state_key,
-            )
             logger.info(
                 "hal.skipped_due_to_active_event",
                 extra={"guild_id": self.settings.guild_id},
             )
-            return
+            return discord_events
 
         scraped_display = hal_status.scraped_at.to_datetime_string()
         formatted_message = format_hal_sensor_table(
@@ -278,14 +235,6 @@ class OpenStatusCog(commands.Cog):
             timezone_name=self.settings.timezone,
             events=discord_events,
         )
-        await enforce_single_synoptic_image(
-            guild,
-            image_bytes,
-            self.settings.timezone,
-            cache=self._synoptic_cache,
-            events=discord_events,
-            image_state_key=image_state_key,
-        )
         logger.info(
             "grafana.status_open",
             extra={
@@ -293,6 +242,8 @@ class OpenStatusCog(commands.Cog):
                 "sensor_count": len(hal_status.sensors),
             },
         )
+
+        return discord_events
 
     @poll_hal_status.before_loop
     async def before_poll_hal_status(self) -> None:

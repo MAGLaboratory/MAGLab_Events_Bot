@@ -10,7 +10,7 @@ import platform
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Mapping, Tuple
+from typing import Mapping, Tuple
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
@@ -610,16 +610,3 @@ def generate_synoptic_image(
     except Exception as exc:  # pylint: disable=broad-except
         logger.exception("Failed to render synoptic PNG: %s", exc)
         return None
-
-
-def generate_synoptic_image_if_needed(
-    samples: Mapping[str, GrafanaSample],
-    output_path: Path,
-    dependencies: Iterable[Path] | None = None,
-) -> Path | None:
-    if dependencies and not all(dependency.exists() for dependency in dependencies):
-        logger.warning("Dependencies missing; skipping synoptic generation")
-        return None
-    if output_path.exists():
-        return output_path
-    return generate_synoptic_image(samples, output_path)
