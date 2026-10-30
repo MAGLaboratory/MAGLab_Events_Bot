@@ -143,11 +143,12 @@ class CalendarFetcher:
                 )
                 # Include occurrences that began before the window but still overlap it.
                 rule = rrulestr(rule_text, dtstart=anchor)
+                anchor_tz = anchor.timezone or tz
                 starts = {
                     pendulum.instance(value).in_timezone(tz)
                     for value in rule.between(
-                        window_start.in_timezone(anchor.timezone) - duration,
-                        window_end.in_timezone(anchor.timezone),
+                        window_start.in_timezone(anchor_tz) - duration,
+                        window_end.in_timezone(anchor_tz),
                         inc=True,
                     )
                 }
