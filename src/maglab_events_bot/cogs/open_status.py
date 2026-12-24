@@ -100,6 +100,9 @@ class OpenStatusCog(commands.Cog):
                     "error": str(exc),
                 },
             )
+        except Exception:  # pylint: disable=broad-except
+            # An escaping error would stop the loop and freeze the last published status.
+            logger.exception("hal.poll_failed", extra={"guild_id": self.settings.guild_id})
 
     async def _poll_hal_status_once(self) -> None:
         guild = await self._get_guild()

@@ -91,41 +91,9 @@ class StatusChannelReconciler:
                 samples,
                 space_is_open_override=space_is_open_override,
             )
+            await self._publish_dashboard(channel, summary, image_bytes, image_state_key)
+            # Discord limits renames tightly and the call can wait minutes, so do it last.
             await self._rename_if_needed(channel, summary)
-
-            message = await self._find_message(channel)
-            state_key = f"{image_state_key}:{_status_key(summary)}:{summary.last_motion}"
-            if message is not None and self._last_state_key == state_key:
-                return
-
-            embed = self._build_embed(summary, image_bytes)
-            file = self._image_file(image_bytes)
-            if message is None:
-                message = await self._create_message(channel, embed, file)
-            else:
-                edit_kwargs: dict[str, Any] = {
-                    "embed": embed,
-                    "allowed_mentions": discord.AllowedMentions.none(),
-                }
-                if file is not None:
-                    edit_kwargs["attachments"] = [file]
-                try:
-                    message = await message.edit(**edit_kwargs)
-                except discord.NotFound:
-                    self.invalidate_message(message.id)
-                    message = await self._create_message(
-                        channel,
-                        embed,
-                        self._image_file(image_bytes),
-                    )
-
-            self._message = message
-            self.message_id = message.id
-            self._last_state_key = state_key
-            logger.info(
-                "status_channel.reconciled",
-                extra={"channel_id": self.channel_id, "message_id": message.id},
-            )
         except discord.Forbidden:
             logger.warning(
                 "status_channel.permission_denied",
@@ -140,6 +108,47 @@ class StatusChannelReconciler:
                     "error": str(exc),
                 },
             )
+
+    async def _publish_dashboard(
+        self,
+        channel: Any,
+        summary: SynopticStatusSummary,
+        image_bytes: bytes | None,
+        image_state_key: str,
+    ) -> None:
+        message = await self._find_message(channel)
+        state_key = f"{image_state_key}:{_status_key(summary)}:{summary.last_motion}"
+        if message is not None and self._last_state_key == state_key:
+            return
+
+        embed = self._build_embed(summary, image_bytes)
+        file = self._image_file(image_bytes)
+        if message is None:
+            message = await self._create_message(channel, embed, file)
+        else:
+            edit_kwargs: dict[str, Any] = {
+                "embed": embed,
+                "allowed_mentions": discord.AllowedMentions.none(),
+            }
+            if file is not None:
+                edit_kwargs["attachments"] = [file]
+            try:
+                message = await message.edit(**edit_kwargs)
+            except discord.NotFound:
+                self.invalidate_message(message.id)
+                message = await self._create_message(
+                    channel,
+                    embed,
+                    self._image_file(image_bytes),
+                )
+
+        self._message = message
+        self.message_id = message.id
+        self._last_state_key = state_key
+        logger.info(
+            "status_channel.reconciled",
+            extra={"channel_id": self.channel_id, "message_id": message.id},
+        )
 
     async def _rename_if_needed(
         self,

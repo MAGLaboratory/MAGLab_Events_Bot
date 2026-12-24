@@ -118,10 +118,10 @@ async def _fetch_hal_page(url: str, session: Optional[aiohttp.ClientSession]) ->
                 async with session.get(url) as response:
                     response.raise_for_status()
                     return await response.text()
-            except aiohttp.ClientError as exc:
+            except (aiohttp.ClientError, TimeoutError) as exc:
                 logger.warning(
                     "hal.fetch_failed",
-                    extra={"url": url, "attempt": attempt + 1, "error": str(exc)},
+                    extra={"url": url, "attempt": attempt + 1, "error": repr(exc)},
                 )
                 await asyncio.sleep(2**attempt)
         logger.error("hal.fetch_exhausted", extra={"url": url})

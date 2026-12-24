@@ -329,3 +329,62 @@ def test_message_deletion_invalidates_cached_dashboard():
     asyncio.run(reconciler.reconcile(StubGuild(channel), samples, b"png", state_key))
 
     assert len(channel.sent) == 2
+
+
+def test_dashboard_is_updated_before_slow_channel_rename():
+    bot = StubBot()
+    channel = StubChannel(bot.user.id)
+    reconciler = StatusChannelReconciler(
+        bot,
+        channel_id=123,
+        message_id=None,
+        rename_channel=True,
+        hal_url="https://www.maglaboratory.org/hal",
+    )
+    titles_at_rename = []
+
+    async def record_rename(**_kwargs):
+        titles_at_rename.append(channel.sent[-1][0].embeds[0].title if channel.sent else None)
+
+    channel.edit = record_rename
+    open_samples = _samples()
+    closed_samples = _samples(**{"Open Switch": 0})
+
+    async def run():
+        for samples in (open_samples, closed_samples):
+            await reconciler.reconcile(
+                StubGuild(channel), samples, b"png", synoptic_image_state_key(samples)
+            )
+
+    asyncio.run(run())
+
+    assert titles_at_rename == ["MAGLab is OPEN", "MAGLab is CLOSED"]
+
+
+def test_failed_rename_is_retried_when_dashboard_is_unchanged():
+    bot = StubBot()
+    channel = StubChannel(bot.user.id)
+    reconciler = StatusChannelReconciler(
+        bot,
+        channel_id=123,
+        message_id=None,
+        rename_channel=True,
+        hal_url="https://www.maglaboratory.org/hal",
+    )
+    samples = _samples()
+    state_key = synoptic_image_state_key(samples)
+    attempts = []
+
+    async def ignored_rename(**kwargs):
+        attempts.append(kwargs["name"])
+
+    channel.edit = ignored_rename
+
+    async def run():
+        for _ in range(2):
+            await reconciler.reconcile(StubGuild(channel), samples, b"png", state_key)
+
+    asyncio.run(run())
+
+    assert len(channel.sent) == 1
+    assert len(attempts) == 2

@@ -9,6 +9,7 @@ from maglab_events_bot.cogs.open_status import OpenStatusCog
 from maglab_events_bot.config import get_settings
 from maglab_events_bot.services.discord_api import SynopticImageCache
 from maglab_events_bot.services.grafana import GrafanaSample
+from maglab_events_bot.services.synoptic import get_synoptic_status_summary
 
 
 class DummySession:
@@ -17,6 +18,11 @@ class DummySession:
 
     async def close(self) -> None:  # pragma: no cover - simple setter
         self.closed = True
+
+
+class TimeoutSession(DummySession):
+    def get(self, *_args, **_kwargs):
+        raise TimeoutError
 
 
 @pytest.fixture(autouse=True)
@@ -108,7 +114,7 @@ def test_closed_grafana_switch_deletes_open_event_without_hal_status(monkeypatch
     monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
-    asyncio.run(cog.poll_hal_status.coro(cog))
+    asyncio.run(cog._poll_hal_status_once())
 
     assert deleted
 
@@ -149,7 +155,7 @@ def test_missing_grafana_switch_does_not_fall_back_to_hal(monkeypatch):
     monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
-    asyncio.run(cog.poll_hal_status.coro(cog))
+    asyncio.run(cog._poll_hal_status_once())
 
     assert not deleted
 
@@ -195,7 +201,7 @@ def test_active_calendar_event_overrides_closed_switch_for_banner(monkeypatch):
     monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
-    asyncio.run(cog.poll_hal_status.coro(cog))
+    asyncio.run(cog._poll_hal_status_once())
 
     assert rendered_with_override
     assert bot.guild.fetch_count == 1
@@ -239,7 +245,7 @@ def test_privacy_closes_open_event_and_suppresses_calendar_override(monkeypatch)
     monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
-    asyncio.run(cog.poll_hal_status.coro(cog))
+    asyncio.run(cog._poll_hal_status_once())
 
     assert deleted
 
@@ -301,3 +307,37 @@ def test_poll_enforces_image_once_for_every_status_branch(monkeypatch, switch, h
     assert enforced == [
         updated_events if switch is False or (switch is True and hal_mode == "sensors") else []
     ]
+
+
+def test_unresponsive_grafana_marks_dashboard_unknown(monkeypatch):
+    cog = OpenStatusCog(bot=PollingBot())
+    cog._http_client = TimeoutSession()  # type: ignore[assignment]
+    published = []
+
+    async def fake_image(_samples, **_kwargs):
+        return b"image"
+
+    async def fake_reconcile(_guild, samples, *_args, **kwargs):
+        published.append(get_synoptic_status_summary(samples, **kwargs).space)
+
+    async def fake_enforce(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
+    monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
+    monkeypatch.setattr(cog._status_channel, "reconcile", fake_reconcile)
+
+    asyncio.run(cog._poll_hal_status_once())
+
+    assert published == ["Unknown"]
+
+
+def test_unexpected_error_does_not_stop_status_polling(monkeypatch):
+    cog = OpenStatusCog(bot=PollingBot())
+
+    async def failing_poll():
+        raise ValueError("unexpected sensor value")
+
+    monkeypatch.setattr(cog, "_poll_hal_status_once", failing_poll)
+
+    asyncio.run(cog.poll_hal_status.coro(cog))

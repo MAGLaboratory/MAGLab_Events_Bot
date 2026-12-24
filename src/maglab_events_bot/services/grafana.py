@@ -67,6 +67,8 @@ async def _fetch_query_payload(
         async with session.get(url, params=params, auth=auth) as response:
             response.raise_for_status()
             return await response.json()
+    except TimeoutError:  # aiohttp's total timeout is not a ClientError
+        logger.warning("grafana.fetch_timeout", extra={"url": url})
     except aiohttp.ClientError as exc:
         logger.warning("grafana.fetch_failed", extra={"url": url, "error": str(exc)})
     except ValueError as exc:  # JSON decode error
