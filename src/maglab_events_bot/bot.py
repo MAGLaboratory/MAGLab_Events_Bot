@@ -66,7 +66,8 @@ def main(token: Optional[str] = None) -> None:
         raise SystemExit(1) from exc
 
     bot = build_bot()
-    bot.run(token or settings.discord_token)
+    # configure_logging already covers discord.py; its own handler would print lines twice.
+    bot.run(token or settings.discord_token, log_handler=None)
 
 
 if __name__ == "__main__":

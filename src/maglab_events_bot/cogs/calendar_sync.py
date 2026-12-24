@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections import Counter
 from datetime import datetime
-from typing import TYPE_CHECKING, Iterable, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence, cast
 
 import discord
 import pendulum
@@ -218,14 +218,16 @@ class CalendarSyncCog(commands.Cog):
                 logger.info(
                     "Updating event '%s' scheduled at %s", calendar_event.name, start_time_display
                 )
+                changes: dict[str, Any] = {
+                    "name": calendar_event.name,
+                    "description": desired_description,
+                    "end_time": calendar_event.end_time,
+                    "location": calendar_event.location,
+                }
+                if not self._has_started(match):
+                    changes["start_time"] = calendar_event.start_time
                 try:
-                    updated_event = await match.edit(
-                        name=calendar_event.name,
-                        description=desired_description,
-                        start_time=calendar_event.start_time,
-                        end_time=calendar_event.end_time,
-                        location=calendar_event.location,
-                    )
+                    updated_event = await match.edit(**changes)
                     if updated_event is not match:
                         current_events = [
                             updated_event if event.id == match.id else event
@@ -295,6 +297,11 @@ class CalendarSyncCog(commands.Cog):
             return None
         return pendulum.instance(value).in_timezone("UTC").replace(second=0, microsecond=0)
 
+    @staticmethod
+    def _has_started(event: discord.ScheduledEvent) -> bool:
+        """Discord rejects any edit that includes the start time once an event is running."""
+        return event.status == discord.EventStatus.active
+
     @classmethod
     def _event_matches_calendar(
         cls,
@@ -307,7 +314,10 @@ class CalendarSyncCog(commands.Cog):
         return (
             (discord_event.name or "") == calendar_event.name
             and (discord_event.description or "") == desired_description
-            and start == calendar_event.start_time.replace(second=0, microsecond=0)
+            and (
+                cls._has_started(discord_event)
+                or start == calendar_event.start_time.replace(second=0, microsecond=0)
+            )
             and end == calendar_event.end_time.replace(second=0, microsecond=0)
             and (discord_event.location or "MAG Laboratory").strip() == calendar_event.location
         )

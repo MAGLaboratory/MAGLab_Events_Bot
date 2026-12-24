@@ -265,3 +265,46 @@ def test_default_calendar_sync_aborts_before_discord_on_feed_failure():
     cog._get_guild = forbidden_guild_lookup
     with pytest.raises(requests.ConnectionError):
         asyncio.run(cog._sync_calendar_events_once())
+
+
+def _sync_changed_event(status, *, start_offset_minutes=0, description="New description"):
+    start = pendulum.now("UTC").replace(second=0, microsecond=0).subtract(hours=1)
+    calendar_event = CalendarEvent(
+        uid="abc",
+        name="Test Event",
+        description="Description",
+        start_time=start,
+        end_time=start.add(hours=3),
+        location="MAG Laboratory",
+    )
+    existing = StubEvent(calendar_event)
+    existing.id = 1
+    existing.status = status
+    existing.start_time = start.add(minutes=start_offset_minutes)
+    calendar_event.description = description
+    cog = CalendarSyncCog.__new__(CalendarSyncCog)
+    cog.timezone = pendulum.timezone("UTC")
+    asyncio.run(cog._process_events(StubGuild(), [existing], [calendar_event]))
+    return existing.edits
+
+
+def test_running_event_is_edited_without_its_start_time():
+    edits = _sync_changed_event(discord.EventStatus.active)
+
+    assert len(edits) == 1
+    assert "New description" in edits[0]["description"]
+    assert "start_time" not in edits[0]
+
+
+def test_upcoming_event_edit_still_includes_start_time():
+    edits = _sync_changed_event(discord.EventStatus.scheduled)
+
+    assert "start_time" in edits[0]
+
+
+def test_running_event_is_not_edited_for_an_unchangeable_start_time():
+    edits = _sync_changed_event(
+        discord.EventStatus.active, start_offset_minutes=5, description="Description"
+    )
+
+    assert edits == []

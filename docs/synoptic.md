@@ -31,6 +31,7 @@ the display conditions below.
 | Doors | Open when the binary field is `1`; closed when `0` |
 | Motion | Active when the binary field is `1` and its sample is no more than 20 minutes old |
 | Temperatures | Grafana millidegrees Celsius divided by 1000 and rounded to whole degrees |
+| Single sensor failure | A door, motion, or temperature reading that is missing or more than 30 minutes old is shown as failed: doors become unknown and temperatures `XX°C`. This is specific to the bot; the website keeps showing the last value |
 | Failure rendering | Unknown status, red failure marks, and `XX°C` temperatures |
 
 The bot reads all required fields with one Grafana datasource-proxy request. The SVG geometry is

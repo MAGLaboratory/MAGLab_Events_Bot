@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree
 
+import pytest
+
 from maglab_events_bot.services.grafana import GrafanaSample, last_active_sample_key
 from maglab_events_bot.services.synoptic import (
     SYNOPTIC_FIELDS,
@@ -174,3 +176,65 @@ def test_synoptic_state_key_ignores_sample_timestamp_but_tracks_visible_changes(
 
     assert synoptic_image_state_key(newer_same_values, now=now) == original_key
     assert synoptic_image_state_key(changed_temperature, now=now) != original_key
+
+
+def _with_old_sensors(samples, now, minutes, *fields):
+    for field in fields:
+        samples[field] = GrafanaSample(samples[field].value, now - timedelta(minutes=minutes))
+    return samples
+
+
+def test_dead_sensors_are_marked_failed_while_others_stay_current():
+    now = datetime.now(timezone.utc)
+    samples = _with_old_sensors(
+        _samples(now), now, 31, "Outdoor Temp", "Front Door", "Office Motion"
+    )
+
+    _, elements = _by_id(render_synoptic_svg(samples, now=now))
+    summary = get_synoptic_status_summary(samples, now=now)
+
+    assert _text(elements["Outdoor-Temp_Temperature"]) == "XX°C"
+    assert elements["Outdoor-Temp_Fail"].get("visibility") == "visible"
+    assert elements["Front-Door_Fail"].get("visibility") == "visible"
+    assert elements["Front-Door_Open"].get("visibility") == "hidden"
+    assert elements["Office-Motion_Fail"].get("visibility") == "visible"
+    assert summary.front_door == "Unknown"
+    assert dict(summary.temperatures)["Outdoor"] == "XX°C"
+
+    assert _text(elements["Bay-Temp_Temperature"]) == "30°C"
+    assert elements["Bay-Temp_Fail"].get("visibility") == "hidden"
+    assert elements["Shop-Motion_Fail"].get("visibility") == "hidden"
+    assert elements["HAL_Fail"].get("visibility") == "hidden"
+    assert (summary.space, summary.pod_bay_door) == ("Open", "Closed")
+
+
+def test_sensor_with_a_missed_reading_is_still_current():
+    now = datetime.now(timezone.utc)
+    samples = _with_old_sensors(_samples(now), now, 25, "Bay Temp", "Front Door")
+
+    summary = get_synoptic_status_summary(samples, now=now)
+
+    assert dict(summary.temperatures)["Bay"] == "30°C"
+    assert summary.front_door == "Open"
+
+
+@pytest.mark.parametrize("field", ["Outdoor Temp", "Front Door", "Shop Motion"])
+def test_state_key_changes_when_one_sensor_dies(field):
+    now = datetime.now(timezone.utc)
+    samples = _samples(now)
+    before = synoptic_image_state_key(samples, now=now)
+
+    assert synoptic_image_state_key(_with_old_sensors(samples, now, 31, field), now=now) != before
+
+
+def test_privacy_hides_dead_door_and_motion_sensors():
+    now = datetime.now(timezone.utc)
+    samples = _with_old_sensors(
+        _samples(now, Privacy_Switch=1), now, 31, "Front Door", "Office Motion"
+    )
+
+    _, elements = _by_id(render_synoptic_svg(samples, now=now))
+
+    assert get_synoptic_status_summary(samples, now=now).front_door == "Closed"
+    assert elements["Front-Door_Fail"].get("visibility") == "hidden"
+    assert elements["Office-Motion_Fail"].get("visibility") == "hidden"

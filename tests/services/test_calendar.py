@@ -561,3 +561,35 @@ def test_fetch_events_keeps_local_recurrence_wall_clock_across_dst():
         pendulum.datetime(2026, 11, 3, 0, tz="UTC"),
     ]
     assert [c.start_time for c in cancellations] == [pendulum.datetime(2026, 11, 2, 0, tz="UTC")]
+
+
+def test_zero_length_entries_only_warn_inside_the_sync_window(caplog):
+    now = pendulum.now("UTC").replace(second=0, microsecond=0)
+
+    def fetch(start):
+        ics = dedent(
+            f"""
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:zero-length
+            DTSTART:{_format_datetime(start)}
+            DTEND:{_format_datetime(start)}
+            SUMMARY:Zero Length
+            END:VEVENT
+            END:VCALENDAR
+            """
+        )
+        caplog.clear()
+        events, _ = asyncio.run(
+            CalendarFetcher(session=DummySession(ics)).fetch_events(
+                ["dummy://zero"], sync_horizon_days=7, timezone_name="America/Los_Angeles"
+            )
+        )
+        return events, [r for r in caplog.records if r.message == "calendar.event_end_adjusted"]
+
+    assert fetch(now.subtract(years=6)) == ([], [])
+
+    events, warnings = fetch(now.add(days=1))
+    assert events[0].end_time == events[0].start_time.add(minutes=1)
+    assert len(warnings) == 1

@@ -36,6 +36,8 @@ DEFAULT_SIZE = (800, 320)
 DISCORD_VIEW_BOX = "-40 72 1187.5 475"
 TECH_BAD_AFTER_MINUTES = 15
 MOTION_ACTIVE_MINUTES = 20
+# Working sensors report every 5 to 10 minutes; allow a couple of missed readings.
+SENSOR_STALE_MINUTES = 30
 MAGLAB_TIMEZONE = ZoneInfo("America/Los_Angeles")
 OPEN_COLOR = "#2ecc40"
 CLOSED_COLOR = "#c62828"
@@ -142,6 +144,22 @@ def _is_tech_bad(
     return age_seconds > TECH_BAD_AFTER_MINUTES * 60
 
 
+def _sensor_failed(
+    samples: Mapping[str, GrafanaSample],
+    field: str,
+    tech_bad: bool,
+    now: datetime,
+) -> bool:
+    """Whether one sensor's last reading is too old, or absent, to show as current."""
+
+    sample = samples.get(field)
+    return (
+        tech_bad
+        or sample is None
+        or not sample_is_fresh(sample.sampled_at, SENSOR_STALE_MINUTES, now)
+    )
+
+
 def _active_binary(
     samples: Mapping[str, GrafanaSample],
     field: str,
@@ -166,8 +184,18 @@ def privacy_switch_is_on(samples: Mapping[str, GrafanaSample]) -> bool:
     return _active_binary(samples, "Privacy_Switch")
 
 
-def _temperature_text(sample: GrafanaSample | None) -> str:
-    if sample is None or not isinstance(sample.value, (int, float)):
+def _temperature_text(
+    samples: Mapping[str, GrafanaSample],
+    field: str,
+    tech_bad: bool,
+    now: datetime,
+) -> str:
+    sample = samples.get(field)
+    if (
+        sample is None
+        or _sensor_failed(samples, field, tech_bad, now)
+        or not isinstance(sample.value, (int, float))
+    ):
         return "XX°C"
     celsius = sample.value / 1000
     rounded_celsius = math.floor(celsius + 0.5)
@@ -213,6 +241,7 @@ def _render_doors(
     samples: Mapping[str, GrafanaSample],
     tech_bad: bool,
     privacy_enabled: bool,
+    now: datetime,
 ) -> None:
     for field, prefix in DOORS.items():
         is_open = not privacy_enabled and _active_binary(samples, field)
@@ -221,7 +250,7 @@ def _render_doors(
             open_ids = (f"{prefix}_Open-0", f"{prefix}_Open-1")
         else:
             open_ids = (f"{prefix}_Open",)
-        failure_visible = tech_bad and not privacy_enabled
+        failure_visible = not privacy_enabled and _sensor_failed(samples, field, tech_bad, now)
         for open_id in open_ids:
             _set_visibility(elements, open_id, not failure_visible and is_open)
             _set_style(elements, open_id, "stroke", OPEN_COLOR)
@@ -244,7 +273,7 @@ def _render_motion(
             MOTION_ACTIVE_MINUTES,
             now,
         )
-        failure_visible = tech_bad and not privacy_enabled
+        failure_visible = not privacy_enabled and _sensor_failed(samples, field, tech_bad, now)
         _set_visibility(elements, f"{prefix}-Motion_Motion", not failure_visible and active)
         _set_visibility(elements, f"{prefix}-Motion_Fail", failure_visible)
         _set_style(
@@ -273,14 +302,16 @@ def _render_temperatures(
     elements: Mapping[str, ElementTree.Element],
     samples: Mapping[str, GrafanaSample],
     tech_bad: bool,
+    now: datetime,
 ) -> None:
     for field, prefix in TEMPERATURE_SENSORS.items():
+        failed = _sensor_failed(samples, field, tech_bad, now)
         temperature_id = f"{prefix}-Temp_Temperature"
         enclosure_id = f"{prefix}-Temp_Enclosure"
         _set_text(
             elements,
             temperature_id,
-            "XX°C" if tech_bad else _temperature_text(samples.get(field)),
+            _temperature_text(samples, field, tech_bad, now),
         )
         temperature = elements[temperature_id]
         _set_style(elements, temperature_id, "font-size", "28px")
@@ -321,13 +352,13 @@ def _render_temperatures(
         elements[enclosure_id].set("height", "36")
         elements[f"{prefix}-Temp_Bk-Slash"].set("d", "m 0,0 86,36")
         elements[f"{prefix}-Temp_Fw-Slash"].set("d", "m 86,0 -86,36")
-        _set_visibility(elements, f"{prefix}-Temp_Fail", tech_bad)
+        _set_visibility(elements, f"{prefix}-Temp_Fail", failed)
         healthy_color = "#ffffff" if prefix == "Outdoor" else "#000000"
         _set_style(
             elements,
             enclosure_id,
             "stroke",
-            "#ff0000" if tech_bad else healthy_color,
+            "#ff0000" if failed else healthy_color,
         )
 
     # Stay in each sensor's upstream area while retaining at least eight SVG
@@ -348,10 +379,11 @@ def _door_state(
     field: str,
     tech_bad: bool,
     privacy_enabled: bool,
+    now: datetime,
 ) -> Tuple[str, str]:
     if privacy_enabled:
         return "Closed", CLOSED_COLOR
-    if tech_bad:
+    if _sensor_failed(samples, field, tech_bad, now):
         return "Unknown", UNKNOWN_COLOR
     if _active_binary(samples, field):
         return "Open", OPEN_COLOR
@@ -408,12 +440,14 @@ def get_synoptic_status_summary(
         space=_space_state(
             samples, tech_bad, privacy_enabled, current_time, space_is_open_override
         )[2],
-        front_door=_door_state(samples, "Front Door", tech_bad, privacy_enabled)[0],
-        pod_bay_door=_door_state(samples, "Pod Bay Door", tech_bad, privacy_enabled)[0],
+        front_door=_door_state(samples, "Front Door", tech_bad, privacy_enabled, current_time)[0],
+        pod_bay_door=_door_state(samples, "Pod Bay Door", tech_bad, privacy_enabled, current_time)[
+            0
+        ],
         temperatures=tuple(
             (
                 prefix,
-                "XX°C" if tech_bad else _temperature_text(samples.get(field)),
+                _temperature_text(samples, field, tech_bad, current_time),
             )
             for field, prefix in TEMPERATURE_SENSORS.items()
         ),
@@ -443,7 +477,7 @@ def synoptic_image_state_key(
         space_label,
     ]
     visible_state.extend(
-        _door_state(samples, field, tech_bad, privacy_enabled)[0] for field in DOORS
+        _door_state(samples, field, tech_bad, privacy_enabled, current_time)[0] for field in DOORS
     )
     visible_state.extend(
         (
@@ -451,13 +485,14 @@ def synoptic_image_state_key(
             not tech_bad
             and not privacy_enabled
             and _active_binary(samples, field, MOTION_ACTIVE_MINUTES, current_time),
+            not privacy_enabled and _sensor_failed(samples, field, tech_bad, current_time),
         )
         for field in MOTION_SENSORS
     )
     visible_state.extend(
         (
             field,
-            "XX°C" if tech_bad else _temperature_text(samples.get(field)),
+            _temperature_text(samples, field, tech_bad, current_time),
         )
         for field in TEMPERATURE_SENSORS
     )
@@ -481,8 +516,10 @@ def _append_safe_area_summary(
         now,
         space_is_open_override,
     )
-    front_label, front_color = _door_state(samples, "Front Door", tech_bad, privacy_enabled)
-    pod_bay_label, pod_bay_color = _door_state(samples, "Pod Bay Door", tech_bad, privacy_enabled)
+    front_label, front_color = _door_state(samples, "Front Door", tech_bad, privacy_enabled, now)
+    pod_bay_label, pod_bay_color = _door_state(
+        samples, "Pod Bay Door", tech_bad, privacy_enabled, now
+    )
 
     group = ElementTree.SubElement(
         root,
@@ -566,10 +603,10 @@ def render_synoptic_svg(
         current_time,
         space_is_open_override,
     )
-    _render_doors(elements, samples, tech_bad, privacy_enabled)
+    _render_doors(elements, samples, tech_bad, privacy_enabled, current_time)
     _render_motion(elements, samples, tech_bad, privacy_enabled, current_time)
     _render_computers(elements, tech_bad)
-    _render_temperatures(elements, samples, tech_bad)
+    _render_temperatures(elements, samples, tech_bad, current_time)
     _append_safe_area_summary(
         root,
         samples,

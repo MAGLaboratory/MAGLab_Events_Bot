@@ -122,7 +122,8 @@ class CalendarFetcher:
                 continue
             uid = str(component.get("uid"))
             start, end = self._extract_start_end(component, tz)
-            duration = end - start
+            end_adjusted = end <= start
+            duration = pendulum.duration(minutes=1) if end_adjusted else end - start
             rrule_field = component.get("rrule")
             rdates = self._date_values(component, "rdate")
             recurring = bool(rrule_field or rdates)
@@ -180,6 +181,12 @@ class CalendarFetcher:
                     occurrence_start, occurrence_end, window_start, window_end
                 ):
                     continue
+                if end_adjusted:
+                    logger.warning(
+                        "calendar.event_end_adjusted",
+                        extra={"uid": uid, "start": occurrence_start.isoformat()},
+                    )
+                    end_adjusted = False  # once per series is enough
                 values: dict[str, Any] = {
                     "uid": uid,
                     "name": self._event_text(
@@ -275,10 +282,6 @@ class CalendarFetcher:
 
         if end is None:
             end = start.add(hours=1)
-
-        if end <= start:
-            logger.warning("Calendar event end not after start; adjusting duration")
-            end = start.add(minutes=1)
 
         return start, end
 

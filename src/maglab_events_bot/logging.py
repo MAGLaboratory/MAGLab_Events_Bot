@@ -35,7 +35,27 @@ STRUCTURED_EXCLUDE_KEYS = {
     "process",
     "asctime",
     "message",
+    "taskName",
 }
+
+
+def _record_extras(record: logging.LogRecord) -> dict[str, Any]:
+    return {
+        key: value for key, value in record.__dict__.items() if key not in STRUCTURED_EXCLUDE_KEYS
+    }
+
+
+class TextFormatter(logging.Formatter):
+    """Readable log lines that keep the details passed through ``extra``."""
+
+    def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802
+        # JSON-encode values so multi-line details stay on one line.
+        details = " ".join(
+            f"{key}={dumps(value, default=str, ensure_ascii=False)}"
+            for key, value in _record_extras(record).items()
+        )
+        message = super().formatMessage(record)
+        return f"{message} | {details}" if details else message
 
 
 class StructuredJsonFormatter(logging.Formatter):
@@ -43,11 +63,7 @@ class StructuredJsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:  # noqa: D401
         message = record.getMessage()
-        extras = {
-            key: value
-            for key, value in record.__dict__.items()
-            if key not in STRUCTURED_EXCLUDE_KEYS
-        }
+        extras = _record_extras(record)
 
         payload: dict[str, Any] = {
             "time": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
@@ -82,6 +98,7 @@ def configure_logging(
         "disable_existing_loggers": False,
         "formatters": {
             "standard": {
+                "()": TextFormatter,
                 "format": "%(asctime)s - %(levelname)s - %(name)s - %(message)s",
             },
             "structured": {
