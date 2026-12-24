@@ -37,7 +37,6 @@ class CalendarSyncCog(commands.Cog):
         self.settings = bot.settings
         self.timezone = pendulum.timezone(self.settings.timezone)
         self.interval_hours = self.settings.calendar_sync_interval_hours
-        self.allow_fragments = ("We are",)
         self.fetcher = CalendarFetcher()
         self._reconciliation_lock = bot.reconciliation_lock
 
@@ -120,7 +119,6 @@ class CalendarSyncCog(commands.Cog):
             allowed_uids=allowed_uids,
             window_end=discord_window_end,
             timezone_name=self.settings.timezone,
-            allow_fragments=self.allow_fragments,
             events=existing_events,
         )
 

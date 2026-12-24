@@ -178,10 +178,28 @@ def _active_binary(
     return coerce_grafana_bool(sample.value) is True
 
 
-def privacy_switch_is_on(samples: Mapping[str, GrafanaSample]) -> bool:
-    """Whether the privacy switch must mask public-facing sensor status."""
+def privacy_switch_state(
+    samples: Mapping[str, GrafanaSample], now: datetime | None = None
+) -> bool | None:
+    """Return the privacy switch state, or None when it cannot be confirmed as off."""
 
-    return _active_binary(samples, "Privacy_Switch")
+    sample = samples.get("Privacy_Switch")
+    if sample is None:
+        return None
+    value = coerce_grafana_bool(sample.value)
+    if value is False and not sample_is_fresh(sample.sampled_at, SENSOR_STALE_MINUTES, now):
+        return None
+    return value
+
+
+def _public_samples(
+    samples: Mapping[str, GrafanaSample], now: datetime
+) -> Mapping[str, GrafanaSample]:
+    """Withhold occupancy readings unless the privacy switch state is known."""
+
+    if privacy_switch_state(samples, now) is not None:
+        return samples
+    return {field: sample for field, sample in samples.items() if field in TEMPERATURE_SENSORS}
 
 
 def _temperature_text(
@@ -211,6 +229,8 @@ def _space_state(
 ) -> Tuple[str, str, str]:
     if privacy_enabled:
         return "#e0e0d5", CLOSED_COLOR, "Closed"
+    if privacy_switch_state(samples, now) is None:
+        return "#e0d5d5", UNKNOWN_COLOR, "Unknown"
     if space_is_open_override is True:
         return "#ffffff", OPEN_COLOR, "Open"
     if tech_bad:
@@ -433,8 +453,9 @@ def get_synoptic_status_summary(
     """Return the same interpreted conditions displayed by the synoptic renderer."""
 
     current_time = now or datetime.now(timezone.utc)
+    samples = _public_samples(samples, current_time)
     tech_bad = _is_tech_bad(samples, current_time)
-    privacy_enabled = privacy_switch_is_on(samples)
+    privacy_enabled = privacy_switch_state(samples, current_time) is True
     updated_date, updated_time = _last_updated_text(samples)
     return SynopticStatusSummary(
         space=_space_state(
@@ -466,8 +487,9 @@ def synoptic_image_state_key(
     """Hash visible sensor state while ignoring the informational update timestamp."""
 
     current_time = now or datetime.now(timezone.utc)
+    samples = _public_samples(samples, current_time)
     tech_bad = _is_tech_bad(samples, current_time)
-    privacy_enabled = privacy_switch_is_on(samples)
+    privacy_enabled = privacy_switch_state(samples, current_time) is True
     space_label = _space_state(
         samples, tech_bad, privacy_enabled, current_time, space_is_open_override
     )[2]
@@ -592,8 +614,9 @@ def render_synoptic_svg(
     elements = _elements_by_id(root)
 
     current_time = now or datetime.now(timezone.utc)
+    samples = _public_samples(samples, current_time)
     tech_bad = _is_tech_bad(samples, current_time)
-    privacy_enabled = privacy_switch_is_on(samples)
+    privacy_enabled = privacy_switch_state(samples, current_time) is True
 
     _render_openness(
         elements,

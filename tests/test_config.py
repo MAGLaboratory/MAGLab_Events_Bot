@@ -63,3 +63,14 @@ def test_missing_token_raises_validation_error(monkeypatch):
     monkeypatch.delenv("DISCORD_TOKEN", raising=False)
     with pytest.raises(ValidationError):
         get_settings()
+
+
+def test_configuration_errors_do_not_reveal_other_settings(monkeypatch):
+    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
+    monkeypatch.setenv("GB_OAUTH_REFRESH_TOKEN", "refresh-secret")
+
+    with pytest.raises(ValidationError) as error:
+        get_settings()
+
+    assert "DISCORD_TOKEN" in str(error.value)
+    assert "secret" not in str(error.value)

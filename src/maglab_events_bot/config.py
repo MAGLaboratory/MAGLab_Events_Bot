@@ -79,6 +79,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
         populate_by_name=True,
+        hide_input_in_errors=True,  # validation errors would otherwise print other secrets
     )
 
     def grafana_request_options(self) -> dict[str, Any]:

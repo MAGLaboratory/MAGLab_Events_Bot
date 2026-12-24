@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,11 +37,16 @@ def _ensure_discord_token(monkeypatch):
     get_settings.cache_clear()
 
 
+def _privacy_off():
+    return {"Privacy_Switch": GrafanaSample(0, datetime.now(timezone.utc))}
+
+
 class DummyBot:
     def __init__(self) -> None:
         self.settings = get_settings()
         self.reconciliation_lock = asyncio.Lock()
         self.synoptic_cache = SynopticImageCache()
+        self.user = SimpleNamespace(id=42)
 
 
 class PollingBot(DummyBot):
@@ -111,7 +117,7 @@ def test_closed_grafana_switch_deletes_open_event_without_hal_status(monkeypatch
         fake_active_event,
     )
     monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
-    monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
+    monkeypatch.setattr(open_status_module, "delete_open_status_events", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
     asyncio.run(cog._poll_hal_status_once())
@@ -152,7 +158,7 @@ def test_missing_grafana_switch_does_not_fall_back_to_hal(monkeypatch):
         fake_active_event,
     )
     monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
-    monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
+    monkeypatch.setattr(open_status_module, "delete_open_status_events", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
     asyncio.run(cog._poll_hal_status_once())
@@ -167,7 +173,7 @@ def test_active_calendar_event_overrides_closed_switch_for_banner(monkeypatch):
     rendered_with_override = False
 
     async def fake_grafana(**_kwargs):
-        return {}
+        return _privacy_off()
 
     async def fake_active_event(_guild, *, fragment, events):
         assert fragment == "We are"
@@ -198,7 +204,7 @@ def test_active_calendar_event_overrides_closed_switch_for_banner(monkeypatch):
         fake_active_event,
     )
     monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
-    monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
+    monkeypatch.setattr(open_status_module, "delete_open_status_events", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
     asyncio.run(cog._poll_hal_status_once())
@@ -242,7 +248,7 @@ def test_privacy_closes_open_event_and_suppresses_calendar_override(monkeypatch)
     monkeypatch.setattr(open_status_module, "has_active_non_fragment_event", fake_active_event)
     monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
     monkeypatch.setattr(open_status_module, "fetch_hal_status", fake_hal)
-    monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_delete)
+    monkeypatch.setattr(open_status_module, "delete_open_status_events", fake_delete)
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
 
     asyncio.run(cog._poll_hal_status_once())
@@ -262,8 +268,6 @@ def test_privacy_closes_open_event_and_suppresses_calendar_override(monkeypatch)
     ],
 )
 def test_poll_enforces_image_once_for_every_status_branch(monkeypatch, switch, hal_mode, active):
-    from types import SimpleNamespace
-
     import pendulum
 
     bot = PollingBot()
@@ -273,7 +277,7 @@ def test_poll_enforces_image_once_for_every_status_branch(monkeypatch, switch, h
     enforced = []
 
     async def fake_grafana(**kwargs):
-        return {}
+        return _privacy_off()
 
     async def fake_active(*args, **kwargs):
         return active
@@ -299,7 +303,7 @@ def test_poll_enforces_image_once_for_every_status_branch(monkeypatch, switch, h
     monkeypatch.setattr(open_status_module, "has_active_non_fragment_event", fake_active)
     monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
     monkeypatch.setattr(open_status_module, "fetch_hal_status", fake_hal)
-    monkeypatch.setattr(open_status_module, "delete_events_by_name_fragment", fake_update)
+    monkeypatch.setattr(open_status_module, "delete_open_status_events", fake_update)
     monkeypatch.setattr(open_status_module, "ensure_open_status_event", fake_update)
     monkeypatch.setattr(open_status_module, "format_hal_sensor_table", lambda *args: "description")
     monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
@@ -341,3 +345,37 @@ def test_unexpected_error_does_not_stop_status_polling(monkeypatch):
     monkeypatch.setattr(cog, "_poll_hal_status_once", failing_poll)
 
     asyncio.run(cog.poll_hal_status.coro(cog))
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_unknown_privacy_never_publishes_open(monkeypatch, switch):
+    cog = OpenStatusCog(bot=PollingBot())
+    cog._http_client = DummySession()  # type: ignore[assignment]
+    reconciled = []
+
+    async def fake_grafana(**_kwargs):
+        return {"Open Switch": GrafanaSample(int(switch), datetime.now(timezone.utc))}
+
+    async def fake_active_event(*_args, **_kwargs):
+        return True
+
+    async def fake_image(_samples, *, space_is_open_override, **_kwargs):
+        assert space_is_open_override is None
+        return b"image"
+
+    async def fake_reconcile(_guild, events, is_open, calendar_forces_open):
+        reconciled.append((is_open, calendar_forces_open))
+        return events
+
+    async def fake_enforce(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(open_status_module, "fetch_grafana_sensor_samples", fake_grafana)
+    monkeypatch.setattr(open_status_module, "has_active_non_fragment_event", fake_active_event)
+    monkeypatch.setattr(open_status_module, "get_synoptic_image_bytes_async", fake_image)
+    monkeypatch.setattr(open_status_module, "enforce_single_synoptic_image", fake_enforce)
+    monkeypatch.setattr(cog, "_reconcile_open_event", fake_reconcile)
+
+    asyncio.run(cog._poll_hal_status_once())
+
+    assert reconciled == [(None if switch else False, False)]

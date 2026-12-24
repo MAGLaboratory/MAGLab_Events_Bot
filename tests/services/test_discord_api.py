@@ -19,6 +19,7 @@ class StubEvent:
     status: discord.EventStatus = discord.EventStatus.scheduled
     description: str | None = ""
     cover_image: object | None = None
+    creator_id: int | None = 42
     edits: list[dict] = field(default_factory=list)
     deleted: bool = False
 
@@ -387,3 +388,46 @@ def test_pruning_only_deletes_marked_future_events_within_window():
         )
     )
     assert [event.id for event in events if event.deleted] == [4]
+
+
+def _we_are_events(now):
+    start, end = now.subtract(minutes=5), now.add(minutes=5)
+    calendar = StubEvent(2, "We are hosting a class", start, end)
+    calendar.description = discord_api.apply_uid_marker("", "calendar")
+    return (
+        StubEvent(1, "We are hosting a potluck!", start, end, creator_id=999),
+        calendar,
+        StubEvent(3, "We are OPEN", start, end),
+    )
+
+
+def test_only_the_bots_own_status_event_is_deleted():
+    person, calendar, status = _we_are_events(pendulum.now("UTC"))
+
+    remaining = asyncio.run(
+        discord_api.delete_open_status_events(
+            StubGuild(), "We are", bot_user_id=42, events=[person, calendar, status]
+        )
+    )
+
+    assert status.deleted
+    assert remaining == [person, calendar]
+    assert not person.deleted and not calendar.deleted
+
+
+def test_only_the_bots_own_status_event_is_updated():
+    person, calendar, status = _we_are_events(pendulum.now("UTC"))
+
+    asyncio.run(
+        discord_api.ensure_open_status_event(
+            StubGuild(),
+            status_text="We are OPEN",
+            description="details",
+            timezone_name="UTC",
+            bot_user_id=42,
+            events=[person, calendar, status],
+        )
+    )
+
+    assert person.edits == [] and calendar.edits == []
+    assert len(status.edits) == 1

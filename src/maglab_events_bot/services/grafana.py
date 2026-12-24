@@ -62,9 +62,10 @@ async def _fetch_query_payload(
     params: dict[str, str],
     session: aiohttp.ClientSession,
     auth: Optional[aiohttp.BasicAuth],
+    verify_tls: bool = True,
 ) -> Optional[Any]:
     try:
-        async with session.get(url, params=params, auth=auth) as response:
+        async with session.get(url, params=params, auth=auth, ssl=verify_tls) as response:
             response.raise_for_status()
             return await response.json()
     except TimeoutError:  # aiohttp's total timeout is not a ClientError
@@ -250,11 +251,11 @@ async def fetch_grafana_sensor_samples(
     auth = aiohttp.BasicAuth(username, password) if username and password else None
     owns_session = False
     if session is None:
-        session = await build_aiohttp_client(verify_ssl=verify_tls)
+        session = await build_aiohttp_client()
         owns_session = True
 
     try:
-        payload = await _fetch_query_payload(url, params, session, auth)
+        payload = await _fetch_query_payload(url, params, session, auth, verify_tls)
         if payload is None:
             return None
 

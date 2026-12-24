@@ -125,7 +125,6 @@ def test_hourly_sync_reuses_long_fetch_and_limits_discord_horizon(monkeypatch):
         get_ics_urls=lambda: ["https://example.com/calendar.ics"],
     )
     cog.timezone = pendulum.timezone(cog.settings.timezone)
-    cog.allow_fragments = ("We are",)
     cog.fetcher = FakeFetcher()
 
     async def fake_business(events, *, now_local):

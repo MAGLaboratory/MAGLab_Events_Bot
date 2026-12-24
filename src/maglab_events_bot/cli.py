@@ -68,7 +68,7 @@ async def _run_health_check() -> int:
     settings = get_settings()
     tz = pendulum.timezone(settings.timezone)
     configure_logging()
-    session = await build_aiohttp_client(verify_ssl=settings.grafana_verify_ssl)
+    session = await build_aiohttp_client()
 
     ok = True
     try:
@@ -115,7 +115,7 @@ async def _run_health_check() -> int:
 
 async def _run_generate_synoptic(output_path: Path) -> int:
     settings = get_settings()
-    session = await build_aiohttp_client(verify_ssl=settings.grafana_verify_ssl)
+    session = await build_aiohttp_client()
     try:
         samples = await fetch_grafana_sensor_samples(
             **settings.grafana_request_options(),

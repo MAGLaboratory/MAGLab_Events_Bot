@@ -78,16 +78,29 @@ async def fetch_relevant_events(guild: discord.Guild) -> List[discord.ScheduledE
     return [event for event in events if event.status != discord.EventStatus.completed]
 
 
-async def delete_events_by_name_fragment(
+def _is_open_status_event(
+    event: discord.ScheduledEvent, fragment: str, bot_user_id: Optional[int]
+) -> bool:
+    """Match only the bot's own rolling status event, not people's or calendar events."""
+    return (
+        bot_user_id is not None
+        and event.creator_id == bot_user_id
+        and _extract_uid_marker(event.description) is None
+        and fragment.casefold() in (event.name or "").casefold()
+    )
+
+
+async def delete_open_status_events(
     guild: discord.Guild,
     fragment: str,
     *,
+    bot_user_id: Optional[int],
     events: Optional[Sequence[discord.ScheduledEvent]] = None,
 ) -> List[discord.ScheduledEvent]:
     relevant_events = list(events) if events is not None else await fetch_relevant_events(guild)
     remaining_events: List[discord.ScheduledEvent] = []
     for event in relevant_events:
-        if fragment.lower() in (event.name or "").lower():
+        if _is_open_status_event(event, fragment, bot_user_id):
             try:
                 await event.delete()
                 logger.info("Deleted event '%s'", event.name)
@@ -321,6 +334,7 @@ async def ensure_open_status_event(
     status_text: str,
     description: str,
     timezone_name: str,
+    bot_user_id: Optional[int],
     duration_minutes: int = 10,
     we_are_fragment: str = "We are",
     events: Optional[Sequence[discord.ScheduledEvent]] = None,
@@ -331,7 +345,9 @@ async def ensure_open_status_event(
 
     relevant_events = list(events) if events is not None else await fetch_relevant_events(guild)
     we_events = [
-        event for event in relevant_events if we_are_fragment.lower() in (event.name or "").lower()
+        event
+        for event in relevant_events
+        if _is_open_status_event(event, we_are_fragment, bot_user_id)
     ]
 
     primary_event = we_events[0] if we_events else None
@@ -401,12 +417,10 @@ async def prune_orphaned_events(
     timezone_name: str,
     window_end: pendulum.DateTime,
     allowed_uids: Optional[Iterable[str]] = None,
-    allow_fragments: Optional[Iterable[str]] = None,
     events: Optional[Sequence[discord.ScheduledEvent]] = None,
 ) -> List[discord.ScheduledEvent]:
     key_counts = Counter(calendar_keys)
     uid_allowlist = set(allowed_uids or [])
-    allow_fragments = {frag.lower() for frag in allow_fragments or []}
     now = pendulum.now("UTC")
 
     relevant_events = list(events) if events is not None else await fetch_relevant_events(guild)
@@ -421,9 +435,6 @@ async def prune_orphaned_events(
             remaining_events.append(event)
             continue
         name = event.name or ""
-        if any(fragment in name.lower() for fragment in allow_fragments):
-            remaining_events.append(event)
-            continue
         event_uid = _extract_uid_marker(event.description)
         if event_uid is None or event_uid in uid_allowlist:
             remaining_events.append(event)

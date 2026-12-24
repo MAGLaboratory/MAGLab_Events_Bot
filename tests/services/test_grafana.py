@@ -24,7 +24,7 @@ def _payload(value, sampled_at=None):
 
 
 def _run_fetch(monkeypatch, payload, **kwargs):
-    async def fake_fetch(_url, _params, _session, _auth):
+    async def fake_fetch(_url, _params, _session, _auth, _verify_tls):
         return payload
 
     kwargs.setdefault("base_url", "https://example.com")
@@ -93,3 +93,21 @@ def test_extract_latest_samples_maps_statement_ids():
 
     assert samples["Open Switch"].value == 1
     assert samples["Bay Temp"].value == 30125
+
+
+def test_tls_setting_applies_to_the_grafana_request_only():
+    calls = []
+
+    class Session:
+        def get(self, _url, **kwargs):
+            calls.append(kwargs["ssl"])
+            raise TimeoutError
+
+    for verify in (True, False):
+        asyncio.run(
+            grafana.fetch_grafana_sensor_samples(
+                "https://example.com", 1, "db", "m", ["f"], verify_tls=verify, session=Session()
+            )
+        )
+
+    assert calls == [True, False]

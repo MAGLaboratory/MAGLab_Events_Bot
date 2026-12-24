@@ -61,7 +61,7 @@ def test_render_applies_open_door_motion_and_temperature_conditions():
     summary = _text(elements["Discord-Safe-Area-Summary"])
     assert summary.startswith("SpaceOpenPod Bay DoorClosedFront DoorOpenUpdated ")
     assert "/" in summary
-    assert summary.endswith("PDT")
+    assert summary.endswith(("PDT", "PST"))
 
 
 def test_render_privacy_masks_door_and_motion_activity():
@@ -238,3 +238,35 @@ def test_privacy_hides_dead_door_and_motion_sensors():
     assert get_synoptic_status_summary(samples, now=now).front_door == "Closed"
     assert elements["Front-Door_Fail"].get("visibility") == "hidden"
     assert elements["Office-Motion_Fail"].get("visibility") == "hidden"
+
+
+@pytest.mark.parametrize("privacy", ["missing", "unreadable", "stale off"])
+def test_unconfirmed_privacy_withholds_occupancy_details(privacy):
+    now = datetime.now(timezone.utc)
+    samples = _samples(now)
+    samples[last_active_sample_key("Office Motion")] = GrafanaSample(value=1, sampled_at=now)
+    if privacy == "missing":
+        del samples["Privacy_Switch"]
+    elif privacy == "stale off":
+        samples["Privacy_Switch"] = GrafanaSample(0, now - timedelta(minutes=31))
+    else:
+        samples["Privacy_Switch"] = GrafanaSample(None, now)
+
+    summary = get_synoptic_status_summary(samples, now=now, space_is_open_override=True)
+    _, elements = _by_id(render_synoptic_svg(samples, now=now, space_is_open_override=True))
+
+    assert (summary.space, summary.front_door, summary.pod_bay_door) == ("Unknown",) * 3
+    assert summary.last_motion == "Unavailable"
+    assert dict(summary.temperatures)["Bay"] == "30°C"
+    assert elements["Front-Door_Open"].get("visibility") == "hidden"
+    assert elements["Office-Motion_Motion"].get("visibility") == "hidden"
+
+
+def test_old_privacy_on_reading_keeps_privacy_on():
+    now = datetime.now(timezone.utc)
+    samples = _samples(now)
+    samples["Privacy_Switch"] = GrafanaSample(1, now - timedelta(days=2))
+
+    summary = get_synoptic_status_summary(samples, now=now, space_is_open_override=True)
+
+    assert (summary.space, summary.front_door) == ("Closed", "Closed")

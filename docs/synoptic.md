@@ -28,6 +28,7 @@ the display conditions below.
 | Whole view | Technical failure when the newest sensor update is older than 15 minutes |
 | Space status | Open when `Open Switch` is `1` and recent, or while an in-person calendar event is active |
 | Privacy | `Privacy_Switch = 1` takes precedence over the open switch and calendar events: public-facing status and doors are closed, and motion is hidden |
+| Privacy unknown | If the privacy reading is missing, unreadable, or an "off" reading is over 30 minutes old, the space, doors, and motion show as unknown, even during a calendar event |
 | Doors | Open when the binary field is `1`; closed when `0` |
 | Motion | Active when the binary field is `1` and its sample is no more than 20 minutes old |
 | Temperatures | Grafana millidegrees Celsius divided by 1000 and rounded to whole degrees |

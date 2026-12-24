@@ -29,14 +29,11 @@ def build_session(timeout: Optional[int] = 10) -> requests.Session:
     return session
 
 
-async def build_aiohttp_client(
-    timeout: Optional[int] = 10, verify_ssl: bool = True
-) -> aiohttp.ClientSession:
+async def build_aiohttp_client(timeout: Optional[int] = 10) -> aiohttp.ClientSession:
     """Create a reusable aiohttp client with sane defaults."""
 
-    connector = aiohttp.TCPConnector(ssl=verify_ssl)
     client_timeout = aiohttp.ClientTimeout(total=timeout)
-    return aiohttp.ClientSession(connector=connector, timeout=client_timeout, trust_env=True)
+    return aiohttp.ClientSession(timeout=client_timeout, trust_env=True)
 
 
 def _wrap_request_with_timeout(
